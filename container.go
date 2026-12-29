@@ -19,13 +19,36 @@ func New() *Container {
 
 func (c *Container) Register(key string, value string, builder Builder[any]) {
 	if builder == nil {
-		panic("builder function cannot be nil")
+		panic(ErrNilBuilder)
 	}
 	if !c.services.Has(key) {
 		c.services.Set(key, make([]*Service, 0, 1))
 	}
 	services, _ := c.services.Get(key)
 	c.services.Set(key, append(services, &Service{Build: builder, Type: value}))
+}
+
+func (c *Container) Unregister(key string) {
+	c.services.Del(key)
+}
+
+func (c *Container) Has(key string) bool {
+	services, ok := c.services.Get(key)
+	count := len(services)
+	if !ok || count < 1 {
+		return false
+	}
+	return true
+}
+
+func (c *Container) HasValue(key string, value string) bool {
+	services, _ := c.services.Get(key)
+	for _, service := range services {
+		if service.Type == value {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Container) Build(key string, ctx BuilderContext) any {
@@ -37,13 +60,33 @@ func (c *Container) Build(key string, ctx BuilderContext) any {
 	return services[count-1].Build(ctx)
 }
 
+func (c *Container) BuildValue(key string, value string, ctx BuilderContext) any {
+	services, _ := c.services.Get(key)
+	for _, service := range services {
+		if service.Type == value {
+			return service.Build(ctx)
+		}
+	}
+	return nil
+}
+
 func (c *Container) MustBuild(key string, ctx BuilderContext) any {
 	services, ok := c.services.Get(key)
 	count := len(services)
 	if !ok || count < 1 {
-		panic(fmt.Sprintf("service %v not found", key))
+		panic(fmt.Errorf("%w: %v", ErrServiceNotFound, key))
 	}
 	return services[count-1].Build(ctx)
+}
+
+func (c *Container) MustBuildValue(key string, value string, ctx BuilderContext) any {
+	services, _ := c.services.Get(key)
+	for _, service := range services {
+		if service.Type == value {
+			return service.Build(ctx)
+		}
+	}
+	panic(fmt.Errorf("%w: %v", ErrServiceNotFound, value))
 }
 
 func (c *Container) Builds(key string, ctx BuilderContext) []any {
@@ -71,15 +114,41 @@ func (c *Container) Get(key string, name string, ctx BuilderContext) any {
 	return instance
 }
 
+func (c *Container) GetValue(key string, value string, name string, ctx BuilderContext) any {
+	scope, ok := c.scopes.Get(name)
+	if !ok {
+		return nil
+	}
+	instance, ok := scope.Instances.Get(value)
+	if !ok {
+		instance = c.BuildValue(key, value, ctx)
+		scope.Instances.Set(value, instance)
+	}
+	return instance
+}
+
 func (c *Container) MustGet(key string, name string, ctx BuilderContext) any {
 	scope, ok := c.scopes.Get(name)
 	if !ok {
-		panic(fmt.Sprintf("scope %s not found", name))
+		panic(fmt.Errorf("%w: %v", ErrScopeNotFound, name))
 	}
 	instance, ok := scope.Instances.Get(key)
 	if !ok {
 		instance = c.MustBuild(key, ctx)
 		scope.Instances.Set(key, instance)
+	}
+	return instance
+}
+
+func (c *Container) MustGetValue(key string, value string, name string, ctx BuilderContext) any {
+	scope, ok := c.scopes.Get(name)
+	if !ok {
+		panic(fmt.Errorf("%w: %v", ErrScopeNotFound, name))
+	}
+	instance, ok := scope.Instances.Get(value)
+	if !ok {
+		instance = c.BuildValue(key, value, ctx)
+		scope.Instances.Set(value, instance)
 	}
 	return instance
 }
