@@ -2,38 +2,42 @@ package cargo
 
 import (
 	"fmt"
-	"slices"
+	"sync"
 )
 
-type Container struct {
-	services KeyValue[string, []*Service]
-	scopes   KeyValue[string, *Scope]
+type ServiceCollection struct {
+	services map[string][]*Service
 }
 
-func New() *Container {
-	return &Container{
-		services: NewCollection[string, []*Service](slices.Clone),
-		scopes:   NewCollection[string, *Scope](nil),
+func NewServiceCollection() *ServiceCollection {
+	return &ServiceCollection{
+		services: make(map[string][]*Service),
 	}
 }
 
-func (c *Container) Register(key string, value string, builder Builder[any]) {
+func (c *ServiceCollection) Register(key string, value string, builder Builder[any]) {
+	if key == "" {
+		panic(ErrEmptyKey)
+	}
+	if value == "" {
+		panic(ErrEmptyValue)
+	}
 	if builder == nil {
 		panic(ErrNilBuilder)
 	}
-	if !c.services.Has(key) {
-		c.services.Set(key, make([]*Service, 0, 1))
-	}
-	services, _ := c.services.Get(key)
-	c.services.Set(key, append(services, &Service{Build: builder, Type: value}))
+	c.services[key] = append(c.services[key], &Service{Build: builder, Type: value})
 }
 
-func (c *Container) Unregister(key string) {
-	c.services.Del(key)
+func (c *ServiceCollection) Unregister(key string) {
+	delete(c.services, key)
 }
 
-func (c *Container) Has(key string) bool {
-	services, ok := c.services.Get(key)
+func (c *ServiceCollection) Clear() {
+	c.services = make(map[string][]*Service)
+}
+
+func (c *ServiceCollection) Has(key string) bool {
+	services, ok := c.services[key]
 	count := len(services)
 	if !ok || count < 1 {
 		return false
@@ -41,9 +45,8 @@ func (c *Container) Has(key string) bool {
 	return true
 }
 
-func (c *Container) HasValue(key string, value string) bool {
-	services, _ := c.services.Get(key)
-	for _, service := range services {
+func (c *ServiceCollection) HasValue(key string, value string) bool {
+	for _, service := range c.services[key] {
 		if service.Type == value {
 			return true
 		}
@@ -51,165 +54,169 @@ func (c *Container) HasValue(key string, value string) bool {
 	return false
 }
 
-func (c *Container) Build(key string, ctx BuilderContext) any {
-	services, ok := c.services.Get(key)
-	count := len(services)
-	if !ok || count < 1 {
-		return nil
+func (c *ServiceCollection) Keys() []string {
+	keys := make([]string, 0, len(c.services))
+	for key := range c.services {
+		keys = append(keys, key)
 	}
-	return services[count-1].Build(ctx)
+	return keys
 }
 
-func (c *Container) BuildValue(key string, value string, ctx BuilderContext) any {
-	services, _ := c.services.Get(key)
-	for _, service := range services {
-		if service.Type == value {
-			return service.Build(ctx)
-		}
-	}
-	return nil
-}
-
-func (c *Container) MustBuild(key string, ctx BuilderContext) any {
-	services, ok := c.services.Get(key)
-	count := len(services)
-	if !ok || count < 1 {
-		panic(fmt.Errorf("%w: %v", ErrServiceNotFound, key))
-	}
-	return services[count-1].Build(ctx)
-}
-
-func (c *Container) MustBuildValue(key string, value string, ctx BuilderContext) any {
-	services, _ := c.services.Get(key)
-	for _, service := range services {
-		if service.Type == value {
-			return service.Build(ctx)
-		}
-	}
-	panic(fmt.Errorf("%w: %v", ErrServiceNotFound, value))
-}
-
-func (c *Container) Builds(key string, ctx BuilderContext) []any {
-	services, ok := c.services.Get(key)
-	if !ok {
-		return []any{}
-	}
-	all := make([]any, 0, len(services))
-	for _, service := range services {
-		all = append(all, service.Build(ctx))
-	}
-	return all
-}
-
-func (c *Container) Get(key string, name string, ctx BuilderContext) any {
-	scope, ok := c.scopes.Get(name)
-	if !ok {
-		return nil
-	}
-	instance, ok := scope.Instances.Get(key)
-	if !ok {
-		instance = c.Build(key, ctx)
-		scope.Instances.Set(key, instance)
-	}
-	return instance
-}
-
-func (c *Container) GetValue(key string, value string, name string, ctx BuilderContext) any {
-	scope, ok := c.scopes.Get(name)
-	if !ok {
-		return nil
-	}
-	instance, ok := scope.Instances.Get(value)
-	if !ok {
-		instance = c.BuildValue(key, value, ctx)
-		scope.Instances.Set(value, instance)
-	}
-	return instance
-}
-
-func (c *Container) MustGet(key string, name string, ctx BuilderContext) any {
-	scope, ok := c.scopes.Get(name)
-	if !ok {
-		panic(fmt.Errorf("%w: %v", ErrScopeNotFound, name))
-	}
-	instance, ok := scope.Instances.Get(key)
-	if !ok {
-		instance = c.MustBuild(key, ctx)
-		scope.Instances.Set(key, instance)
-	}
-	return instance
-}
-
-func (c *Container) MustGetValue(key string, value string, name string, ctx BuilderContext) any {
-	scope, ok := c.scopes.Get(name)
-	if !ok {
-		panic(fmt.Errorf("%w: %v", ErrScopeNotFound, name))
-	}
-	instance, ok := scope.Instances.Get(value)
-	if !ok {
-		instance = c.BuildValue(key, value, ctx)
-		scope.Instances.Set(value, instance)
-	}
-	return instance
-}
-
-func (c *Container) Gets(key string, name string, ctx BuilderContext) []any {
-	scope, ok := c.scopes.Get(name)
-	if !ok {
-		return []any{}
-	}
-	services, ok := c.services.Get(key)
-	if !ok {
-		return []any{}
-	}
-	all := make([]any, 0, len(services))
-	for _, service := range services {
-		instance, ok := scope.Instances.Get(service.Type)
-		if !ok {
-			instance = service.Build(ctx)
-			scope.Instances.Set(service.Type, instance)
-		}
-		all = append(all, instance)
-	}
-	return all
-}
-
-func (c *Container) Close() {
-	for scope := range c.scopes.Map() {
-		c.DeleteScope(scope)
-	}
-	c.scopes.Clr()
-	c.services.Clr()
-}
-
-func (c *Container) Inspect() {
+func (c *ServiceCollection) Inspect() {
 	fmt.Println("Services:")
-	for key, services := range c.services.Map() {
+	for key, services := range c.services {
 		fmt.Printf(".   %v:\n", key)
 		for _, service := range services {
 			fmt.Printf("    .   %v\n", service.Type)
 		}
 	}
-	fmt.Println()
-	fmt.Println("Scopes:")
-	for name, scope := range c.scopes.Map() {
-		fmt.Printf(".   %v:\n", name)
-		for key := range scope.Instances.Map() {
-			fmt.Printf("    .   %v\n", key)
+}
+
+type ServiceBuilder struct {
+	collection *ServiceCollection
+}
+
+func NewServiceBuilder(collection *ServiceCollection) *ServiceBuilder {
+	return &ServiceBuilder{
+		collection: collection,
+	}
+}
+
+func (b *ServiceBuilder) Get(ctx BuilderContext, key string, value ...string) any {
+	services, ok := b.collection.services[key]
+	count := len(services)
+	if !ok || count < 1 {
+		return nil
+	}
+	var builder Builder[any] = nil
+	switch len(value) {
+	case 0:
+		builder = services[count-1].Build
+	default:
+		for _, s := range services {
+			v := value[0]
+			if s.Type == v {
+				builder = s.Build
+			}
+		}
+	}
+	if builder == nil {
+		return nil
+	}
+	return builder(ctx)
+}
+
+func (b *ServiceBuilder) All(ctx BuilderContext, key string) []any {
+	services, ok := b.collection.services[key]
+	if !ok {
+		return []any{}
+	}
+	instances := make([]any, 0, len(services))
+	for _, s := range services {
+		instances = append(instances, b.Get(ctx, key, s.Type))
+	}
+	return instances
+}
+
+type ServiceProvider struct {
+	name       string
+	collection *ServiceCollection
+	instances  map[string]map[string]any
+	mutex      sync.RWMutex
+}
+
+func NewServiceProvider(name string, collection *ServiceCollection) *ServiceProvider {
+	return &ServiceProvider{
+		name:       name,
+		collection: collection,
+		instances:  make(map[string]map[string]any),
+	}
+}
+
+func (p *ServiceProvider) Get(ctx BuilderContext, key string, value ...string) any {
+	services, ok := p.collection.services[key]
+	count := len(services)
+	if !ok || count < 1 {
+		return nil
+	}
+	var service *Service = nil
+	switch len(value) {
+	case 0:
+		service = services[count-1]
+	default:
+		for _, s := range services {
+			if s.Type == value[0] {
+				service = s
+			}
+		}
+	}
+	if service == nil {
+		return nil
+	}
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	instances, ok := p.instances[key]
+	if !ok {
+		instances = make(map[string]any)
+		p.instances[key] = instances
+	}
+	v := service.Type
+	instance, ok := instances[v]
+	if !ok {
+		instance = service.Build(ctx)
+		p.instances[key][v] = instance
+	}
+	return instance
+}
+
+func (p *ServiceProvider) All(ctx BuilderContext, key string) []any {
+	services, ok := p.collection.services[key]
+	if !ok {
+		return []any{}
+	}
+	instances := make([]any, 0, len(services))
+	for _, s := range services {
+		instances = append(instances, p.Get(ctx, key, s.Type))
+	}
+	return instances
+}
+
+func (p *ServiceProvider) Close() {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	for _, instances := range p.instances {
+		for _, instance := range instances {
+			if closer, ok := instance.(Closer); ok {
+				closer.Close()
+			}
+			instance = nil
+		}
+	}
+	p.instances = make(map[string]map[string]any)
+}
+
+func (p *ServiceProvider) Inspect() {
+	p.mutex.RLock()
+	defer p.mutex.RUnlock()
+	fmt.Printf("%v:\n", p.name)
+	for key, instances := range p.instances {
+		fmt.Printf(".   %v:\n", key)
+		for value := range instances {
+			fmt.Printf("    .   %v\n", value)
 		}
 	}
 }
 
-func (c *Container) CreateScope(name string) {
-	if !c.scopes.Has(name) {
-		c.scopes.Set(name, NewScope())
+type Container struct {
+	Collection *ServiceCollection
+}
+
+func New() *Container {
+	return &Container{
+		Collection: NewServiceCollection(),
 	}
 }
 
-func (c *Container) DeleteScope(name string) {
-	if scope, ok := c.scopes.Get(name); ok {
-		scope.Close()
-		scope = nil
-	}
-	c.scopes.Del(name)
+func (c *Container) CreateScope(name string) *ServiceProvider {
+	return NewServiceProvider(name, c.Collection)
 }
